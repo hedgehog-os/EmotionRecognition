@@ -20,7 +20,6 @@ import time
 from collections import deque
 import numpy as np
 import cv2
-from PIL import Image
 import torch
 import torch.nn.functional as F
 from torchvision import transforms
@@ -28,13 +27,13 @@ import timm
 
 from PyQt5.QtWidgets import (
     QApplication, QWidget, QLabel, QPushButton, QVBoxLayout, QHBoxLayout, QComboBox,
-    QFileDialog, QCheckBox, QSpinBox, QTextEdit, QGroupBox, QGridLayout, QMessageBox
+    QFileDialog, QCheckBox, QTextEdit, QGroupBox, QGridLayout, QMessageBox
 )
 from PyQt5.QtCore import Qt, QThread, pyqtSignal
 from PyQt5.QtGui import QImage, QPixmap, QFont
 
 # ----------------------------
-# Utility: enumerate available cameras
+# Enumerate available cameras
 # ----------------------------
 def list_cameras(max_devices=6):
     cams = []
@@ -51,12 +50,12 @@ def list_cameras(max_devices=6):
     return cams
 
 # ----------------------------
-# Worker thread: capture + inference
+# Worker thread
 # ----------------------------
 class InferenceWorker(QThread):
-    frame_ready = pyqtSignal(np.ndarray)           # BGR frame to display
-    stats_ready = pyqtSignal(dict)                 # fps, confidence, label
-    model_loaded = pyqtSignal(dict)                # metadata
+    frame_ready = pyqtSignal(np.ndarray)
+    stats_ready = pyqtSignal(dict)
+    model_loaded = pyqtSignal(dict)
     error = pyqtSignal(str)
 
     def __init__(self, parent=None):
@@ -75,7 +74,7 @@ class InferenceWorker(QThread):
         self.show_fps = True
         self.show_conf = True
         self.smoothing = True
-        self.smooth_queue = deque(maxlen=5)  # moving average over last N prob vectors
+        self.smooth_queue = deque(maxlen=5)
 
     def configure_camera(self, index:int, width:int, height:int):
         self.cap_index = int(index)
@@ -94,15 +93,12 @@ class InferenceWorker(QThread):
             self.error.emit(f"Failed to load checkpoint: {e}")
             return
 
-        # detect backbone and img_size from checkpoint if present
         backbone = backbone_name or ckpt.get("backbone", None) or "tf_efficientnetv2_b0"
         img_size_ckpt = ckpt.get("img_size", None) or img_size
 
-        # create model skeleton using timm
         try:
             model = timm.create_model(backbone, pretrained=False, num_classes=num_classes)
         except Exception as e:
-            # fallback to a common model
             try:
                 model = timm.create_model("tf_efficientnetv2_b0", pretrained=False, num_classes=num_classes)
                 backbone = "tf_efficientnetv2_b0"
@@ -110,30 +106,25 @@ class InferenceWorker(QThread):
                 self.error.emit(f"Failed to create model: {e2}")
                 return
 
-        # load state_dict
         state_dict = ckpt if isinstance(ckpt, dict) and "state_dict" not in ckpt and "model_state_dict" not in ckpt else None
         if isinstance(ckpt, dict) and "model_state_dict" in ckpt:
             state_dict = ckpt["model_state_dict"]
         elif isinstance(ckpt, dict) and "state_dict" in ckpt:
             state_dict = ckpt["state_dict"]
         elif isinstance(ckpt, dict) and all(k.startswith('module.') or k.startswith('backbone') or k.startswith('_') or True for k in ckpt.keys()):
-            # try treat ckpt itself as state_dict
             state_dict = ckpt
 
         if state_dict is None:
             self.error.emit("Checkpoint format not recognized (no state_dict found).")
             return
 
-        # fix keys if saved from DataParallel
         new_sd = {}
         for k,v in state_dict.items():
             new_key = k.replace("module.", "") if k.startswith("module.") else k
-            # allow possible prefixes like model_state_dict...
             new_sd[new_key] = v
         try:
             model.load_state_dict(new_sd, strict=False)
         except Exception as e:
-            # try more relaxed: some heads may differ; still load partial
             try:
                 model.load_state_dict(new_sd, strict=False)
             except Exception as e2:
@@ -145,7 +136,6 @@ class InferenceWorker(QThread):
         self.model = model
         self.img_size = int(img_size_ckpt)
 
-        # build transform
         self.transform = transforms.Compose([
             transforms.ToPILImage(),
             transforms.Resize((self.img_size, self.img_size)),
@@ -156,12 +146,10 @@ class InferenceWorker(QThread):
         self.model_loaded.emit(meta)
 
     def run(self):
-        # open camera
         cap = cv2.VideoCapture(self.cap_index, cv2.CAP_DSHOW if os.name == 'nt' else cv2.CAP_ANY)
         if not cap.isOpened():
             self.error.emit(f"Cannot open camera {self.cap_index}")
             return
-        # set resolution
         cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.width)
         cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.height)
 
@@ -173,38 +161,32 @@ class InferenceWorker(QThread):
                 time.sleep(0.02)
                 continue
 
-            # optionally find largest face and crop
             face_box = None
             face_img_for_model = None
             if self.use_face:
                 gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
                 faces = self.face_cascade.detectMultiScale(gray, scaleFactor=1.1, minNeighbors=5, minSize=(60,60))
                 if len(faces) > 0:
-                    # choose largest face
                     faces = sorted(faces, key=lambda r: r[2]*r[3], reverse=True)
                     x,y,w,h = faces[0]
-                    # expand box a bit
                     pad = int(0.2 * max(w,h))
                     x1 = max(0, x-pad); y1 = max(0, y-pad)
                     x2 = min(frame.shape[1], x + w + pad); y2 = min(frame.shape[0], y + h + pad)
                     face_box = (x1,y1,x2,y2)
                     face_img_for_model = frame[y1:y2, x1:x2]
                 else:
-                    # fallback: use center crop
                     h,w = frame.shape[:2]
                     side = min(h,w)
                     cx,cy = w//2, h//2
                     x1 = max(0, cx - side//2); y1 = max(0, cy - side//2)
                     face_img_for_model = frame[y1:y1+side, x1:x1+side]
             else:
-                # use center crop or full frame resized
                 h,w = frame.shape[:2]
                 side = min(h,w)
                 cx,cy = w//2, h//2
                 x1 = max(0, cx - side//2); y1 = max(0, cy - side//2)
                 face_img_for_model = frame[y1:y1+side, x1:x1+side]
 
-            # inference
             label = "N/A"
             conf = 0.0
             if self.model is not None and self.transform is not None:
@@ -214,7 +196,6 @@ class InferenceWorker(QThread):
                     with torch.no_grad():
                         out = self.model(inp)
                         probs = F.softmax(out, dim=1).cpu().numpy()[0]  # (C,)
-                    # smoothing
                     if self.smoothing:
                         self.smooth_queue.append(probs)
                         avg = np.mean(np.stack(self.smooth_queue, axis=0), axis=0)
@@ -224,17 +205,14 @@ class InferenceWorker(QThread):
                     pred_idx = int(np.argmax(probs_used))
                     label = self.classes[pred_idx] if pred_idx < len(self.classes) else str(pred_idx)
                     conf = float(probs_used[pred_idx])
-                    # annotate face box on frame
                     if face_box is not None:
                         x1,y1,x2,y2 = face_box
                         cv2.rectangle(frame, (x1,y1), (x2,y2), (0,200,100), 2)
                 except Exception as e:
-                    # inference error; emit error once
                     self.error.emit(f"Inference error: {e}")
                     label = "err"
                     conf = 0.0
 
-            # overlay info
             now = time.time()
             fps = 1.0 / (now - prev + 1e-8)
             prev = now
@@ -244,11 +222,9 @@ class InferenceWorker(QThread):
             if self.show_fps:
                 cv2.putText(frame, f"FPS: {fps:.1f}", (10,65), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0,255,0), 2, cv2.LINE_AA)
 
-            # send signals
             self.frame_ready.emit(frame)
             self.stats_ready.emit({"fps": fps, "label": label, "confidence": conf})
 
-            # small sleep to avoid 100% CPU
             time.sleep(0.001)
 
         cap.release()
@@ -408,16 +384,15 @@ class MainWindow(QWidget):
         QTextEdit { background-color: #0f0f0f; border: 1px solid #2a2a2a; color: #dcdcdc; }
         """
 
-    # ---------- UI callbacks ----------
+    # ---------- 
+    # UI callbacks 
+    # ----------
     def load_model_dialog(self):
         path, _ = QFileDialog.getOpenFileName(self, "Select model checkpoint", ".", "PyTorch checkpoint (*.pth *.pt);;All files (*)")
         if not path:
             return
         self.model_path = path
         self.lbl_model.setText(f"Model: {os.path.basename(path)}")
-        # attempt to load model in worker (non-blocking call)
-        # worker will emit model_loaded or error
-        # we pass backbone=None -> worker tries to infer from checkpoint
         self.worker.load_model(path, backbone_name=None, num_classes=7, img_size=112)
 
     def on_model_loaded(self, meta:dict):
@@ -425,7 +400,6 @@ class MainWindow(QWidget):
         self.info_text.append(f"Backbone: {meta.get('backbone')}, img_size: {meta.get('img_size')}")
 
     def cam_changed(self, idx):
-        # nothing immediate; will take effect on start
         self.info_text.append(f"Selected camera: {self.cam_select.currentText()}")
 
     def res_changed(self, idx):
@@ -447,33 +421,27 @@ class MainWindow(QWidget):
 
     def toggle_start(self):
         if not hasattr(self, "_running") or not self._running:
-            # Start
             cam_idx = int(self.cam_select.currentText())
             res_text = self.res_select.currentText()
             w,h = map(int, res_text.split('x'))
             self.worker.configure_camera(cam_idx, w, h)
-            # take selected model if not loaded yet
             if self.model_path:
                 self.worker.load_model(self.model_path, backbone_name=None, num_classes=7, img_size=112)
-            # connect signals already connected in init
             self.worker.start()
             self._running = True
             self.btn_start.setText("Stop Recognition")
             self.info_text.append("Recognition started.")
         else:
-            # Stop
             self.worker.stop()
             self._running = False
             self.btn_start.setText("Start Recognition")
             self.info_text.append("Recognition stopped.")
 
     def on_frame(self, frame_bgr:np.ndarray):
-        # convert to QImage and display
         rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
         h,w,ch = rgb.shape
         bytes_per_line = ch * w
         qimg = QImage(rgb.data, w, h, bytes_per_line, QImage.Format_RGB888)
-        # scale to label size preserving aspect
         pix = QPixmap.fromImage(qimg).scaled(self.video_label.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation)
         self.video_label.setPixmap(pix)
 
