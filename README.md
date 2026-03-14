@@ -1,123 +1,136 @@
-# Emotion Recognition from Video Stream
+# Emotion Recognition
 
-Real-time emotion recognition system using deep learning and computer vision.
+Приложение для распознавания эмоций в реальном времени с веб-камеры. Проект включает:
 
-The project detects a face from a webcam/video stream and predicts the emotional state of a person using a trained neural network.
+- desktop GUI на `PyQt5` для live-инференса;
+- обученную модель `Mukhomedzianau_best_model.pth`;
+- ноутбук `train.ipynb` с пайплайном обучения и оценки модели.
 
-## Features
+## Возможности
 
-* Real-time emotion recognition from webcam
-* Deep learning model trained with PyTorch
-* Face detection and preprocessing
-* Data augmentation pipeline
-* Evaluation metrics and visualization
+- выбор доступной камеры;
+- переключение разрешения видео;
+- загрузка `.pth` / `.pt` чекпоинта через интерфейс;
+- распознавание эмоции в реальном времени;
+- отображение confidence и FPS;
+- опциональное детектирование лица через Haar Cascade;
+- сглаживание предсказаний по нескольким кадрам;
+- панель со статусом модели и историей предсказаний.
 
-## Technologies
+## Поддерживаемые эмоции
 
-* Python
-* PyTorch
-* OpenCV
-* NumPy
-* matplotlib
+Модель работает с 7 классами:
 
-## Project Structure
+- `angry`
+- `disgust`
+- `fear`
+- `happy`
+- `neutral`
+- `sad`
+- `surprise`
 
-```
-EmotionRecognition
-│
-├── dataset
-│   ├── train
-│   └── val
-│
-├── model
-│
-├── training
-│   └── train.py
-│
-├── inference
-   └── app.py
-```
+## Стек
 
-## Dataset
+- Python
+- PyTorch
+- torchvision
+- timm
+- OpenCV
+- PyQt5
+- NumPy
+- scikit-learn
+- matplotlib
+- seaborn
 
-The model was trained on a facial emotion dataset containing images of different human emotions.
+## Структура проекта
 
-Typical classes include:
-
-* Angry
-* Disgust
-* Fear
-* Happy
-* Sad
-* Surprise
-* Neutral
-
-## Model
-
-The project uses a convolutional neural network trained using **PyTorch**.
-
-Training pipeline includes:
-
-* image preprocessing
-* normalization
-* data augmentation
-* batch training
-* validation
-
-## Training
-
-Example training command:
-
-```
-python train.py
+```text
+EmotionRecognition/
+├── app.py                         # GUI-приложение для real-time inference
+├── train.ipynb                    # обучение, валидация и метрики
+├── Mukhomedzianau_best_model.pth  # готовый чекпоинт модели
+└── README.md
 ```
 
-Training includes:
+## Установка
 
-* dataset loading
-* augmentation
-* loss calculation
-* accuracy tracking
-* model checkpoint saving
+Создай и активируй виртуальное окружение:
 
-## Inference
-
-Run real-time emotion recognition from webcam:
-
+```bash
+python -m venv .venv
+source .venv/bin/activate
 ```
+
+Установи зависимости:
+
+```bash
+pip install torch torchvision timm opencv-python PyQt5 numpy scikit-learn matplotlib seaborn notebook
+```
+
+Если нужен GPU-режим для PyTorch, лучше установить `torch` и `torchvision` по инструкции для своей CUDA-версии с официального сайта PyTorch.
+
+## Запуск приложения
+
+Запуск GUI:
+
+```bash
 python app.py
 ```
 
-The system will:
+После запуска:
 
-1. Capture frames from the webcam
-2. Detect the face
-3. Run emotion classification
-4. Display the predicted emotion
+1. выбери камеру;
+2. при необходимости измени разрешение;
+3. нажми `Load model (.pth)` и выбери `Mukhomedzianau_best_model.pth`;
+4. нажми `Start Recognition`.
 
-## Results
+Во время работы приложение:
 
-The trained model achieves good performance on the validation dataset and works in real-time on a webcam stream.
+- получает кадры с камеры;
+- при включенной опции выделяет лицо;
+- приводит изображение к размеру входа модели;
+- предсказывает эмоцию;
+- показывает результат, confidence и FPS.
 
-Example output:
+## Обучение модели
 
+Для обучения и анализа результатов используется ноутбук:
+
+```bash
+jupyter notebook train.ipynb
 ```
-Emotion: Happy
-Confidence: 0.87
-```
 
-## Future Improvements
+В ноутбуке есть:
 
-Possible improvements:
+- загрузка датасета через `torchvision.datasets.ImageFolder`;
+- аугментации и препроцессинг;
+- обучение модели на PyTorch;
+- оценка качества;
+- `classification_report`;
+- confusion matrix;
+- ROC-кривые.
 
-* larger training dataset
-* better face detection
-* model optimization for real-time performance
-* mobile deployment
+Важно: в репозитории сейчас нет отдельной папки с датасетом и нет `requirements.txt`, поэтому пути к данным и параметры окружения задаются внутри `train.ipynb`.
 
-## Author
+## Как устроен inference
 
-**Egor Mukhamedzianav**
+Приложение в `app.py`:
 
-Student at BSUIR
-Interested in Machine Learning and Computer Vision
+- автоматически пытается использовать `cuda`, если она доступна;
+- загружает архитектуру через `timm`;
+- умеет читать `backbone` и `img_size` из чекпоинта, если эти поля сохранены;
+- запускает распознавание в отдельном `QThread`, чтобы интерфейс не зависал.
+
+Если лицо не найдено, приложение использует центральный квадрат кадра как fallback-область для классификации.
+
+## Ограничения
+
+- качество распознавания зависит от освещения, положения лица и качества камеры;
+- GUI ожидает чекпоинт, совместимый с `timm.create_model(..., num_classes=7)`;
+- часть параметров обучения документирована только в ноутбуке.
+
+## Автор
+
+**Egor Mukhomedzianav**  
+BSUIR  
+Machine Learning / Computer Vision
