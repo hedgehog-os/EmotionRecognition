@@ -3,7 +3,7 @@
 Приложение для распознавания эмоций в реальном времени с веб-камеры. Проект включает:
 
 - desktop GUI на `PyQt5` для live-инференса;
-- обученную модель `Mukhomedzianau_best_model.pth`;
+- обученную модель `best_model.pth`;
 - ноутбук `train.ipynb` с пайплайном обучения и оценки модели.
 
 ## Возможности
@@ -48,7 +48,7 @@
 EmotionRecognition/
 ├── app.py                         # GUI-приложение для real-time inference
 ├── train.ipynb                    # обучение, валидация и метрики
-├── Mukhomedzianau_best_model.pth  # готовый чекпоинт модели
+├── best_model.pth                 # готовый чекпоинт модели
 └── README.md
 ```
 
@@ -81,7 +81,7 @@ python app.py
 
 1. выбери камеру;
 2. при необходимости измени разрешение;
-3. нажми `Load model (.pth)` и выбери `Mukhomedzianau_best_model.pth`;
+3. нажми `Load model (.pth)` и выбери `best_model.pth`;
 4. нажми `Start Recognition`.
 
 Во время работы приложение:
@@ -131,6 +131,6 @@ jupyter notebook train.ipynb
 
 ## Автор
 
-**Egor Mukhomedzianav**  
+**Egor Mukhamedzianav**  
 BSUIR  
 Machine Learning / Computer Vision
