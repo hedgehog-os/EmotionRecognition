@@ -21,7 +21,6 @@ from collections import deque
 import numpy as np
 import cv2
 import torch
-import torch.nn.functional as F
 from torchvision import transforms
 import timm
 
@@ -74,12 +73,34 @@ class InferenceWorker(QThread):
         self.show_fps = True
         self.show_conf = True
         self.smoothing = True
-        self.smooth_queue = deque(maxlen=5)
+        self.smooth_queue = deque(maxlen=7)
 
     def configure_camera(self, index:int, width:int, height:int):
         self.cap_index = int(index)
         self.width = int(width)
         self.height = int(height)
+
+    @staticmethod
+    def _softmax_np(logits: np.ndarray) -> np.ndarray:
+        logits = logits - np.max(logits)
+        exp_logits = np.exp(logits)
+        return exp_logits / np.sum(exp_logits)
+
+    def _extract_face_crop(self, frame: np.ndarray, face_rect, pad_ratio: float = 0.35):
+        x, y, w, h = face_rect
+        side = int(max(w, h) * (1.0 + 2.0 * pad_ratio))
+        cx = x + w // 2
+        cy = y + h // 2
+
+        x1 = max(0, cx - side // 2)
+        y1 = max(0, cy - side // 2)
+        x2 = min(frame.shape[1], x1 + side)
+        y2 = min(frame.shape[0], y1 + side)
+
+        if x2 <= x1 or y2 <= y1:
+            return None, None
+
+        return (x1, y1, x2, y2), frame[y1:y2, x1:x2]
 
     def load_model(self, model_path:str, backbone_name:str=None, num_classes:int=7, img_size:int=112):
         """
@@ -95,6 +116,10 @@ class InferenceWorker(QThread):
 
         backbone = backbone_name or ckpt.get("backbone", None) or "tf_efficientnetv2_b0"
         img_size_ckpt = ckpt.get("img_size", None) or img_size
+        classes_ckpt = ckpt.get("classes", None)
+        if isinstance(classes_ckpt, (list, tuple)) and classes_ckpt:
+            self.classes = [str(cls_name) for cls_name in classes_ckpt]
+            num_classes = len(self.classes)
 
         try:
             model = timm.create_model(backbone, pretrained=False, num_classes=num_classes)
@@ -111,7 +136,7 @@ class InferenceWorker(QThread):
             state_dict = ckpt["model_state_dict"]
         elif isinstance(ckpt, dict) and "state_dict" in ckpt:
             state_dict = ckpt["state_dict"]
-        elif isinstance(ckpt, dict) and all(k.startswith('module.') or k.startswith('backbone') or k.startswith('_') or True for k in ckpt.keys()):
+        elif isinstance(ckpt, dict) and all(torch.is_tensor(v) for v in ckpt.values()):
             state_dict = ckpt
 
         if state_dict is None:
@@ -135,14 +160,22 @@ class InferenceWorker(QThread):
         model.eval()
         self.model = model
         self.img_size = int(img_size_ckpt)
+        self.smooth_queue.clear()
 
         self.transform = transforms.Compose([
             transforms.ToPILImage(),
+            transforms.Grayscale(num_output_channels=3),
             transforms.Resize((self.img_size, self.img_size)),
             transforms.ToTensor(),
             transforms.Normalize([0.485]*3, [0.229]*3)
         ])
-        meta = {"backbone": backbone, "img_size": self.img_size, "num_classes": num_classes, "model_path": model_path}
+        meta = {
+            "backbone": backbone,
+            "img_size": self.img_size,
+            "num_classes": num_classes,
+            "classes": list(self.classes),
+            "model_path": model_path,
+        }
         self.model_loaded.emit(meta)
 
     def run(self):
@@ -165,21 +198,19 @@ class InferenceWorker(QThread):
             face_img_for_model = None
             if self.use_face:
                 gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-                faces = self.face_cascade.detectMultiScale(gray, scaleFactor=1.1, minNeighbors=5, minSize=(60,60))
+                gray = cv2.equalizeHist(gray)
+                min_face = max(60, min(frame.shape[:2]) // 6)
+                faces = self.face_cascade.detectMultiScale(
+                    gray,
+                    scaleFactor=1.05,
+                    minNeighbors=6,
+                    minSize=(min_face, min_face),
+                )
                 if len(faces) > 0:
                     faces = sorted(faces, key=lambda r: r[2]*r[3], reverse=True)
-                    x,y,w,h = faces[0]
-                    pad = int(0.2 * max(w,h))
-                    x1 = max(0, x-pad); y1 = max(0, y-pad)
-                    x2 = min(frame.shape[1], x + w + pad); y2 = min(frame.shape[0], y + h + pad)
-                    face_box = (x1,y1,x2,y2)
-                    face_img_for_model = frame[y1:y2, x1:x2]
+                    face_box, face_img_for_model = self._extract_face_crop(frame, faces[0], pad_ratio=0.35)
                 else:
-                    h,w = frame.shape[:2]
-                    side = min(h,w)
-                    cx,cy = w//2, h//2
-                    x1 = max(0, cx - side//2); y1 = max(0, cy - side//2)
-                    face_img_for_model = frame[y1:y1+side, x1:x1+side]
+                    self.smooth_queue.clear()
             else:
                 h,w = frame.shape[:2]
                 side = min(h,w)
@@ -187,21 +218,20 @@ class InferenceWorker(QThread):
                 x1 = max(0, cx - side//2); y1 = max(0, cy - side//2)
                 face_img_for_model = frame[y1:y1+side, x1:x1+side]
 
-            label = "N/A"
+            label = "No face" if self.use_face and face_img_for_model is None else "N/A"
             conf = 0.0
-            if self.model is not None and self.transform is not None:
+            if face_img_for_model is not None and self.model is not None and self.transform is not None:
                 try:
                     inp = self.transform(face_img_for_model)
                     inp = inp.unsqueeze(0).to(self.device)
                     with torch.no_grad():
-                        out = self.model(inp)
-                        probs = F.softmax(out, dim=1).cpu().numpy()[0]  # (C,)
+                        logits = self.model(inp).cpu().numpy()[0]
                     if self.smoothing:
-                        self.smooth_queue.append(probs)
-                        avg = np.mean(np.stack(self.smooth_queue, axis=0), axis=0)
-                        probs_used = avg
+                        self.smooth_queue.append(logits)
+                        logits_used = np.mean(np.stack(self.smooth_queue, axis=0), axis=0)
                     else:
-                        probs_used = probs
+                        logits_used = logits
+                    probs_used = self._softmax_np(logits_used)
                     pred_idx = int(np.argmax(probs_used))
                     label = self.classes[pred_idx] if pred_idx < len(self.classes) else str(pred_idx)
                     conf = float(probs_used[pred_idx])
@@ -210,6 +240,7 @@ class InferenceWorker(QThread):
                         cv2.rectangle(frame, (x1,y1), (x2,y2), (0,200,100), 2)
                 except Exception as e:
                     self.error.emit(f"Inference error: {e}")
+                    self.smooth_queue.clear()
                     label = "err"
                     conf = 0.0
 
@@ -217,7 +248,7 @@ class InferenceWorker(QThread):
             fps = 1.0 / (now - prev + 1e-8)
             prev = now
             if self.show_conf:
-                text = f"{label} ({conf*100:.1f}%)"
+                text = label if label == "No face" else f"{label} ({conf*100:.1f}%)"
                 cv2.putText(frame, text, (10,30), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (255,255,255), 2, cv2.LINE_AA)
             if self.show_fps:
                 cv2.putText(frame, f"FPS: {fps:.1f}", (10,65), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0,255,0), 2, cv2.LINE_AA)
@@ -398,6 +429,7 @@ class MainWindow(QWidget):
     def on_model_loaded(self, meta:dict):
         self.info_text.append(f"Model loaded: {meta.get('model_path','?')}")
         self.info_text.append(f"Backbone: {meta.get('backbone')}, img_size: {meta.get('img_size')}")
+        self.info_text.append(f"Classes: {', '.join(meta.get('classes', self.worker.classes))}")
 
     def cam_changed(self, idx):
         self.info_text.append(f"Selected camera: {self.cam_select.currentText()}")
